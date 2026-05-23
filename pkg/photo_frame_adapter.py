@@ -200,7 +200,7 @@ class PhotoFrameDevice(Device):
     def perform_action(self,action):
         if self.DEBUG:
             print("in perform_action")
-            print("perform_action: self.events: ", self.events)
+            #print("perform_action: self.events: ", self.events)
         action_to_perform = action.as_dict()
         if self.DEBUG:
             print("perform_action: action as dict: ", action_to_perform)
