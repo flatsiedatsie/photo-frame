@@ -66,8 +66,8 @@
 			// The value from local storage is only used as a backup in case of network issues.
 			this.password_enabled = false;
 			const password_enabled_check = localStorage.getItem('extension-photo-frame-password-enabled');
-			if(typeof password_enabled_check == 'boolean'){
-				this.password_enabled = password_enabled_check;
+			if(typeof password_enabled_check == 'string'){
+				this.password_enabled = password_enabled_check == 'true';
 				//console.log("found password enabled state in local storage: ", this.password_enabled);
 			}
 			
@@ -88,15 +88,23 @@
 			this.privacy_mode_enabled = false;
 			this.privacy_mode_end_time = 0;
 			const check_privacy_mode_end_time = localStorage.getItem('extension-photo-frame-privacy-mode-end-time');
-			if(typeof check_privacy_mode_end_time == 'number'){
-				this.privacy_mode_end_time = check_privacy_mode_end_time;
+			if(typeof check_privacy_mode_end_time == 'string'){
+				this.privacy_mode_end_time = parseInt(check_privacy_mode_end_time);
 			}
+			// Privacy mode that was started for only this browser. The server doesn't know about it.
+			this.local_privacy_mode_end_time = 0;
+			const check_local_privacy_mode_end_time = localStorage.getItem('extension-photo-frame-local-privacy-mode-end-time');
+			if(typeof check_local_privacy_mode_end_time == 'string'){
+				this.local_privacy_mode_end_time = parseInt(check_local_privacy_mode_end_time) || 0;
+			}
+			this.filenames = [];
+			this.safe_photos = [];
 			this.ensure_privacy_mode();
 			
 			this.privacy_mode_only_in_this_browser = false;
 			const privacy_mode_only_in_this_browser_check = localStorage.getItem('extension-photo-frame-privacy-mode-only-in-this-browser');
-			if(typeof privacy_mode_only_in_this_browser_check == 'boolean'){
-				this.privacy_mode_only_in_this_browser = privacy_mode_only_in_this_browser_check;
+			if(typeof privacy_mode_only_in_this_browser_check == 'string'){
+				this.privacy_mode_only_in_this_browser = privacy_mode_only_in_this_browser_check == 'true';
 			}
 			
 			
@@ -139,7 +147,6 @@
 			
 
             // Photo frame
-            this.filenames = [];
             this.interval = 30;
             this.fit_to_screen = "mix";
             this.clock = false;
@@ -148,6 +155,8 @@
             
 			this.current_picture = 1; // two pictures swap places: picture1 and picture2. This is for a smooth transition effect
 			this.show_list_called = false;
+			this.shown_list_signature = null;
+			this.picture_swap_timeout = null;
 
 			this.hide_selected_photo_indicator_time = 0;
 			//this.photo_frame_key_listener_added = false;
@@ -181,7 +190,6 @@
 			
 			
 			// Privacy mode
-			this.safe_photos = [];
 			this.sentences = ["What is a rave?", "Daddy is Santa Claus?", "Where are their clothes?", "What are they doing to each other?"];
 			
 			
@@ -423,21 +431,18 @@
 			})
 
 			// manage photos button
-            this.view.querySelector('#extension-photo-frame-more-button-container').addEventListener('click', () => {
+            this.view.querySelector('#extension-photo-frame-more-button-container').addEventListener('click', (event) => {
                 event.stopImmediatePropagation();
                 
-				//this.interval_counter = 0;
-                //this.show_list();
-				
 				picture_holder_el.classList.add('extension-photo-frame-hidden');
-				overview_el.classList.remove('extension-photo-frame-hidden')
+				overview_el.classList.remove('extension-photo-frame-hidden');
+				this.show_list(); // also highlights the current photo
 				this.view.querySelector('#extension-photo-frame-upload-progress-container').classList.add('extension-photo-frame-hidden');
 				
 				
 				this.view.querySelector('#extension-photo-frame-privacy-mode-speech-bubble-text').textContent = this.sentences[Math.floor(Math.random() * this.sentences.length)];
 				
-				let photo_frame_content_el = this.view.querySelector('#extension-photo-frame-content');
-				if( window.innerHeight == screen.height || window.innerWidth == screen.width || photo_frame_content_el.fullscreenElement) {
+				if(document.fullscreenElement || document.webkitFullscreenElement) {
 					if(this.debug){
 						console.log("photo frame debug: exiting fullscreen");
 					}
@@ -453,7 +458,7 @@
 
 
 			// next photo button
-            this.view.querySelector('#extension-photo-frame-next-photo-button-container').addEventListener('click', () => {
+            this.view.querySelector('#extension-photo-frame-next-photo-button-container').addEventListener('click', (event) => {
 				if(this.debug){
 					console.log("photo frame debug: next photo button clicked");
 				}
@@ -468,7 +473,7 @@
 			// Night mode button
 			const night_mode_button_el = this.view.querySelector('#extension-photo-frame-night-mode-button');
 			if(night_mode_button_el){
-				night_mode_button_el.addEventListener('click', () => {
+				night_mode_button_el.addEventListener('click', (event) => {
 					if(this.debug){
 						console.log("photo frame debug: night mode button clicked");
 					}
@@ -499,7 +504,7 @@
 			// Disable night mode
 			const day_mode_button_el = this.view.querySelector('#extension-photo-frame-day-mode-button');
 			if(day_mode_button_el){
-				day_mode_button_el.addEventListener('click', () => {
+				day_mode_button_el.addEventListener('click', (event) => {
 					if(this.debug){
 						console.log("photo frame debug: day mode button clicked");
 					}
@@ -507,7 +512,7 @@
 					event.preventDefault();
 					window.last_activity_time = 1;
 					this.night_mode = false;
-					document.body.classList.remove('extension-photo-frame-day-mode');
+					document.body.classList.remove('extension-photo-frame-night-mode');
 		            window.API.postJson(
 		                `/extensions/${this.id}/api/ajax`, {
 		                    'action': 'set_night_mode',
@@ -546,27 +551,7 @@
 					console.log("photo frame debug:  this.screensaver_allowed_in_this_browser_once: ", this.screensaver_allowed_in_this_browser_once);
 				}
 				
-				// Enables screensaver, but not permanently
-				this.screensaver_allowed_in_this_browser_once = true
-				/*
-                this.screensaver_ignore_click = true; // ironically, the click the start the screensaver immediately disables it..
-                window.setTimeout(() => {
-                    this.screensaver_ignore_click = false;
-                },1000);
-				*/
-				
-				document.body.classList.add('screensaver');
-				
-				let selected_screensaver_check = localStorage.getItem('candle_selected_screensaver');
-				if(typeof selected_screensaver_check == 'string' && selected_screensaver_check == '/extensions/photo-frame'){
-					setTimeout(() => {
-						window.last_activity_time = 1;
-					},1000);
-					window.last_activity_time = 1;
-				}
-				else{
-					// TODO: avoid the screensaver instead?
-				}
+				this.start_screensaver();
 				
 				
 				// Go fullscreen
@@ -584,9 +569,9 @@
 					*/
 					if(this.debug){
 						console.log("photo frame debug: window.innerHeight,screen.height", window.innerHeight, screen.height);
-						console.log("photo frame debug: photo_frame_content_el.fullscreenElement: ", photo_frame_content_el.fullscreenElement);
+						console.log("photo frame debug: document.fullscreenElement: ", document.fullscreenElement);
 					}
-					if( window.innerHeight == screen.height || window.innerWidth == screen.width || photo_frame_content_el.fullscreenElement) {
+					if(document.fullscreenElement || document.webkitFullscreenElement) {
 						//console.log("photo frame: exiting fullscreen");
 						if (document.exitFullscreen) {
 						    document.exitFullscreen();
@@ -615,8 +600,7 @@
 
 
 			// Cups printer buttons
-            this.view.querySelector('#extension-photo-frame-print-button').addEventListener('click', () => {
-				const proto_to_print = this.view.querySelector('#extension-photo-frame-print-confirm-button').getAttribute('data-photo-name');
+            this.view.querySelector('#extension-photo-frame-print-button').addEventListener('click', (event) => {
 				this.do_not_show_next_random_photo = true;
 				//console.log("cups print photo button clicked");
                 event.stopImmediatePropagation();
@@ -626,20 +610,10 @@
                 this.view.querySelector('#extension-photo-frame-picture1').style.backgroundSize = "contain";
                 this.view.querySelector('#extension-photo-frame-picture2').style.backgroundSize = "contain";
 				
-				/*
-				setTimeout(() => {
-					if(document.getElementById("extension-photo-frame-print-confirm-button").getAttribute('data-photo-name') == proto_to_print){
-						
-					}
-					document.getelementById("extension-photo-frame-print-button-container").classList.remove('extension-photo-frame-print-button-show-confirmation');
-					
-					this.do_not_show_next_random_photo = false;
-				},8000);
-				*/
             });
 			
 			
-			this.view.querySelector('#extension-photo-frame-print-confirm-button').addEventListener('click', () => {
+			this.view.querySelector('#extension-photo-frame-print-confirm-button').addEventListener('click', (event) => {
 				//console.log("cups really print photo button clicked");
                 event.stopImmediatePropagation();
 				event.preventDefault();
@@ -650,20 +624,20 @@
 				},3000);
 				const photo_name = confirm_button_el.getAttribute('data-photo-name');
 				if(this.debug){
-					console.log("proto frame: print button: photo name: ", photo_name);
+					console.log("photo frame: print button: photo name: ", photo_name);
 				}
-				if(photo_name.endsWith('.gif')){
+				if(photo_name.toLowerCase().endsWith('.gif')){
 					this.flash_message("animations cannot be printed");
 				}
 				else{
 					this.print_file( photo_name );
 				}
 				this.do_not_show_next_random_photo = false;
-				//document.getElementById("extension-photo-frame-print-button-container").classList.remove('extension-photo-frame-print-button-show-confirmation');
+				document.getElementById("extension-photo-frame-print-button-container").classList.remove('extension-photo-frame-print-button-show-confirmation');
 				
 			});
 			
-			document.getElementById("extension-photo-frame-print-cancel-button").addEventListener('click', () => {
+			document.getElementById("extension-photo-frame-print-cancel-button").addEventListener('click', (event) => {
 				if(this.debug){
 					console.log("cups cancel print photo button clicked");
 				}
@@ -699,9 +673,10 @@
 	                if (this.debug) {
 						console.log("get_random photo response: ", body);
 					}
-					if(typeof body['data'] != 'undefined'){
-	                    this.filenames = body['data'];
-						this.ensure_privacy_mode();
+					if(body.state !== true){
+						this.flash_message("Could not download a random photo");
+					}
+					else if(typeof body['data'] != 'undefined'){
 	                    this.show_list(body['data']);
 		                this.show_file(this.filenames[this.filenames.length-1]);
 					}
@@ -814,13 +789,13 @@
             });
 			
 			// 2 minutes privacy mode button
-			const two_mimnutes_button_el = this.view.querySelector('#extension-photo-frame-privacy-mode-2minutes-button');
-			if(two_mimnutes_button_el){
-				two_mimnutes_button_el.addEventListener('click', () => {
+			const two_minutes_button_el = this.view.querySelector('#extension-photo-frame-privacy-mode-2minutes-button');
+			if(two_minutes_button_el){
+				two_minutes_button_el.addEventListener('click', () => {
 					if (this.debug) {
 						console.log("photo frame debug: enabling privacy mode for 2 minutes");
 					}
-					this.start_privacy_mode((120000), two_mimnutes_button_el);
+					this.start_privacy_mode((120000), two_minutes_button_el);
 				});
 			}
 			
@@ -837,28 +812,27 @@
 			this.view.querySelector('#extension-photo-frame-privacy-mode-9pm-button').addEventListener('click', () => {
 				//console.log("enabling privacy mode until 9 pm");
 				
-				let start_of_day = Date.now();
-				start_of_day = start_of_day - (start_of_day % (3600000 * 24));
-				const ninepm = start_of_day + (3600000 * 21);
-				this.start_privacy_mode(ninepm, this.view.querySelector('#extension-photo-frame-privacy-mode-9pm-button'));
+				const ninepm = new Date();
+				ninepm.setHours(21, 0, 0, 0);
+				if(ninepm.getTime() <= Date.now()){
+					ninepm.setDate(ninepm.getDate() + 1); // it's already past 9 pm, so continue until 9 pm tomorrow
+				}
+				this.start_privacy_mode(ninepm.getTime() - Date.now(), this.view.querySelector('#extension-photo-frame-privacy-mode-9pm-button'));
 			});
 			
 			this.view.querySelector('#extension-photo-frame-privacy-mode-noon-tomorrow-button').addEventListener('click', () => {
 				//console.log("enabling privacy mode until noon tomorrow");
 				
-				let start_of_day = Date.now();
-				start_of_day = start_of_day - (start_of_day % (3600000 * 24));
-				const noon_tomorrow = start_of_day + (3600000 * 36);
-				this.start_privacy_mode(noon_tomorrow, this.view.querySelector('#extension-photo-frame-privacy-mode-noon-tomorrow-button'));
+				const noon_tomorrow = new Date();
+				noon_tomorrow.setDate(noon_tomorrow.getDate() + 1);
+				noon_tomorrow.setHours(12, 0, 0, 0);
+				this.start_privacy_mode(noon_tomorrow.getTime() - Date.now(), this.view.querySelector('#extension-photo-frame-privacy-mode-noon-tomorrow-button'));
 			});
 			
 			this.view.querySelector('#extension-photo-frame-privacy-mode-3days-button').addEventListener('click', () => {
 				//console.log("enabling privacy mode for 3 days");
 				
-				let start_of_day = Date.now();
-				start_of_day = start_of_day - (start_of_day % (3600000 * 24));
-				const threedays = Date.now() + (3600000 * 24 * 3);
-				this.start_privacy_mode(threedays, this.view.querySelector('#extension-photo-frame-privacy-mode-3days-button'));
+				this.start_privacy_mode((3600000 * 24 * 3), this.view.querySelector('#extension-photo-frame-privacy-mode-3days-button'));
 			});
 			
 			
@@ -944,7 +918,7 @@
 					const password_input_el = this.view.querySelector('#extension-photo-frame-privacy-mode-password');
 					password = password_input_el.value.trim();
 					const fresh_password_length = password.length;
-					if(password_length > 2){
+					if(fresh_password_length > 2){
 						this.password_length = fresh_password_length;
 						crypto.subtle.digest("SHA-384", new TextEncoder().encode('candlesalt' + password))
 						.then((hashBuffer) => {
@@ -965,7 +939,7 @@
 						})
 						.then((body) => {
 							if(this.debug){
-								console.log("photo frame debug: save create_thing setting response: ", body);
+								console.log("photo frame debug: save password setting response: ", body);
 							}
 							if(body.state === true){
 								password_input_el.classList.add('extension-photo-frame-green-bg');
@@ -974,7 +948,7 @@
 								},1000);
 								password_input_el.value = '';
 								let password_placeholder = '';
-								for(let pl = 0; pl < password_length; pl++){
+								for(let pl = 0; pl < this.password_length; pl++){
 									password_placeholder += '*';
 								}
 								password_input_el.setAttribute('placeholder',password_placeholder);
@@ -1001,7 +975,7 @@
 		            window.API.postJson(
 		                `/extensions/${this.id}/api/ajax`, {
 		                    'action': 'enable_password',
-							'value':false
+							'enabled':false
 		                }
 		            ).then((body) => {
 						if(this.debug){
@@ -1028,7 +1002,7 @@
 			
 			
 			
-			this.get_list();
+			this.get_list(true); // true = also show a photo and the thumbnails
             
 			this.ensure_thing_subscription();
 			
@@ -1051,7 +1025,7 @@
 			
 			
 
-		} // and of show function
+		} // end of show function
 
 
 
@@ -1246,7 +1220,7 @@
 
         
 		// This is called regularly, for example to make the photo frame reflect any photos that were added on another device
-		get_list(){
+		get_list(just_opened=false){
 			if(this.debug){
 				console.log("photo frame debug: in get_list");
 			}
@@ -1263,9 +1237,13 @@
 	            ).then((body) => {
 		            this.parse_body(body);
 				
-					this.random_picture();
-
-					this.show_list();
+					// Regular updates should not change the current photo, and should only redraw the thumbnails if something changed
+					if(just_opened){
+						this.random_picture();
+					}
+					if(just_opened || this.get_list_signature() != this.shown_list_signature){
+						this.show_list();
+					}
 			
 					this.update_clock();
 					
@@ -1284,6 +1262,12 @@
 		}
 		
 		
+		
+		
+		// Used to check if the thumbnails have to be redrawn
+		get_list_signature(){
+			return JSON.stringify([this.filenames, this.safe_photos]);
+		}
 		
 		
 		update_privacy_mode_photos(){
@@ -1323,15 +1307,15 @@
 		start_locked_mode(){
 			document.body.classList.add('extension-photo-frame-locked');
 			
-			locked_overlay_el = document.getElementById('extension-photo-frame-locked-mode-overlay');
+			const locked_overlay_el = document.getElementById('extension-photo-frame-locked-mode-overlay');
 			if(!locked_overlay_el){
 				const locked_mode_overlay_el = document.createElement('div');
-				privacy_mode_overlay_el.setAttribute('extension-photo-frame-locked-mode-overlay');
-				privacy_mode_overlay_el.classList.add('extension-photo-frame-hidden');
+				locked_mode_overlay_el.setAttribute('id','extension-photo-frame-locked-mode-overlay');
+				locked_mode_overlay_el.classList.add('extension-photo-frame-hidden');
 				
 				const unlock_with_password_input_el = document.createElement('input');
 				unlock_with_password_input_el.setAttribute('type','password');
-				privacy_mode_overlay_el.appendChild(unlock_with_password_input_el);
+				locked_mode_overlay_el.appendChild(unlock_with_password_input_el);
 				
 				const unlock_with_password_button_el = document.createElement('button');
 				unlock_with_password_button_el.classList.add('text-button');
@@ -1350,7 +1334,7 @@
 						    }
 							else{
 						    	if(this.debug){
-						    		console.warn("password do not match");
+						    		console.warn("passwords do not match");
 						    	}
 							}
 							
@@ -1363,7 +1347,7 @@
 					}
 				});
 				
-				document.body.appendChild(privacy_mode_overlay_el);
+				document.body.appendChild(locked_mode_overlay_el);
 			}
 			
 		}
@@ -1377,10 +1361,29 @@
 			}
 			
 			if(typeof duration == 'number'){
-				this.privacy_mode_end_time = Date.now() + duration;
-				localStorage.setItem('extension-photo-frame-privacy-mode-end-time', this.privacy_mode_end_time);
-				this.ensure_privacy_mode();
-				if(this.privacy_mode_only_in_this_browser == false){
+				const show_success = () => {
+					if(button_el){
+						button_el.classList.add('extension-photo-frame-green-bg');
+						setTimeout(() => {
+							button_el.classList.remove('extension-photo-frame-green-bg');
+						},1000);
+					}
+				}
+				
+				if(this.privacy_mode_only_in_this_browser){
+					this.local_privacy_mode_end_time = Date.now() + duration;
+					localStorage.setItem('extension-photo-frame-local-privacy-mode-end-time', this.local_privacy_mode_end_time);
+					this.ensure_privacy_mode();
+					show_success();
+				}
+				else{
+					// This replaces privacy mode for only this browser
+					this.local_privacy_mode_end_time = 0;
+					localStorage.removeItem('extension-photo-frame-local-privacy-mode-end-time');
+					
+					this.privacy_mode_end_time = Date.now() + duration;
+					localStorage.setItem('extension-photo-frame-privacy-mode-end-time', this.privacy_mode_end_time);
+					this.ensure_privacy_mode();
 					if(this.debug){
 						console.log("set_privacy_mode: sending end time to backend");
 					}
@@ -1393,13 +1396,7 @@
 						if(this.debug){
 							console.log("photo frame debug: save privacy_mode_end_time setting response: ", body);
 						}
-						if(button_el){
-							button_el.classList.add('extension-photo-frame-green-bg');
-							setTimeout(() => {
-								button_el.classList.remove('extension-photo-frame-green-bg');
-							},1000);
-						}
-						
+						show_success();
 		
 		            }).catch((err) => {
 		                if (this.debug) {
@@ -1413,7 +1410,7 @@
 		
 		
 		ensure_privacy_mode(){
-			if(this.privacy_mode_end_time > Date.now()){
+			if(Math.max(this.privacy_mode_end_time, this.local_privacy_mode_end_time) > Date.now()){
 				this.privacy_mode_enabled = true;
 				document.body.classList.add('extension-photo-frame-privacy-mode');
 				try{
@@ -1444,6 +1441,34 @@
 
 
 
+		start_screensaver(){
+			// Enables screensaver, but not permanently
+			this.screensaver_allowed_in_this_browser_once = true;
+			
+			// Make sure the photos are visible, and not the thumbnails overview
+			const picture_holder_el = this.view.querySelector('#extension-photo-frame-picture-holder');
+			const overview_el = this.view.querySelector('#extension-photo-frame-overview');
+			if(picture_holder_el && overview_el){
+				overview_el.classList.add('extension-photo-frame-hidden');
+				picture_holder_el.classList.remove('extension-photo-frame-hidden');
+			}
+			
+			document.body.classList.add('screensaver');
+			
+			let selected_screensaver_check = localStorage.getItem('candle_selected_screensaver');
+			if(typeof selected_screensaver_check == 'string' && selected_screensaver_check == '/extensions/photo-frame'){
+				setTimeout(() => {
+					window.last_activity_time = 1;
+				},1000);
+				window.last_activity_time = 1;
+			}
+			else{
+				// TODO: avoid the screensaver instead?
+			}
+		}
+
+
+
 		//
 		//  CHANGE CURRENTLY SHOWN PHOTO
 		//
@@ -1471,6 +1496,9 @@
 			if(this.debug){
 				console.log("photo frame debug: previous_picture: before this.current_photo_number: ", this.current_photo_number);
 			}
+			if(this.filenames.length == 0){
+				return
+			}
 			this.current_photo_number--;
 			if(this.current_photo_number < 0){
 				this.current_photo_number = this.filenames.length - 1;
@@ -1486,6 +1514,9 @@
 		next_picture(){
 			if(this.debug){
 				console.log("photo-frame debug: next_picture: before this.current_photo_number: ", this.current_photo_number);
+			}
+			if(this.filenames.length == 0){
+				return
 			}
 			this.current_photo_number++;
 			if(this.current_photo_number >= this.filenames.length){
@@ -1525,15 +1556,23 @@
         }
 
 
+        get_photo_url(filename) {
+            return '/extensions/photo-frame/photos/' + encodeURIComponent(filename);
+        }
+
+
         show_file(filename,instant=false) {
 			if(this.debug){
 				console.log("photo-frame debug:  show_file. filename: ", filename);
 			}
 			
 			const picture_holder = document.getElementById('extension-photo-frame-picture-holder');
-			if(picture_holder == null){
+			if(picture_holder == null || typeof filename != 'string'){
 				return
 			}
+			
+			// Make sure that a previous photo change that is still in progress can't undo this one
+			clearTimeout(this.picture_swap_timeout);
 			
 			// filename for printing
 			document.getElementById("extension-photo-frame-print-confirm-button").setAttribute('data-photo-name',filename);
@@ -1555,7 +1594,7 @@
 					//picture2.classList.add('extension-photo-frame-invisible');
 				}
 				
-                picture2.style.backgroundImage = 'url("/extensions/photo-frame/photos/' + filename + '")';
+                picture2.style.backgroundImage = 'url("' + this.get_photo_url(filename) + '")';
                 picture2.classList.add('extension-photo-frame-current-picture');
 				//picture2.classList.remove('extension-photo-frame-fade-out');
 				picture1.classList.remove('extension-photo-frame-current-picture');
@@ -1574,7 +1613,7 @@
 					picture2.classList.add('extension-photo-frame-top-picture');
 				}
 				else{
-	                setTimeout(() => {
+	                this.picture_swap_timeout = setTimeout(() => {
 	                    //picture2.classList.remove('extension-photo-frame-invisible')
 						//picture2.classList.add('extension-photo-frame-fade-out');
 						picture1.classList.remove('extension-photo-frame-top-picture');
@@ -1594,7 +1633,7 @@
 					//picture1.classList.add('extension-photo-frame-invisible');
 				}
 				
-                picture1.style.backgroundImage = "url(/extensions/photo-frame/photos/" + filename + ")";
+                picture1.style.backgroundImage = 'url("' + this.get_photo_url(filename) + '")';
                 picture1.classList.add('extension-photo-frame-current-picture');
 				picture2.classList.remove('extension-photo-frame-current-picture');
 				
@@ -1603,7 +1642,7 @@
 					picture2.classList.remove('extension-photo-frame-top-picture');
 				}
 				else{
-	                setTimeout(() => {
+	                this.picture_swap_timeout = setTimeout(() => {
 	                    //picture2.classList.remove('extension-photo-frame-invisible')
 						//picture2.classList.add('extension-photo-frame-fade-out');
 						picture1.classList.add('extension-photo-frame-top-picture');
@@ -1729,7 +1768,7 @@
 					});
 				}
 				
-				roi_image.src= "/extensions/photo-frame/photos/" + filename;
+				roi_image.src = this.get_photo_url(filename);
 				
 	            if (this.current_picture == 1) {
 					//picture2.classList.add('extension-photo-frame-invisible')
@@ -2035,6 +2074,7 @@
 	                if (this.debug) {
 						//console.log("photo-frame: voco actions: ", body);
 					}
+					this.parse_body(body);
 					this.poll_fail_count = 0;
 					this.busy_polling = false;
 				
@@ -2112,6 +2152,12 @@
 					password_checkbox_el.checked = body['password_enabled'];
 				}
 			}
+			if(typeof body['unlock_sound'] == 'boolean'){
+				const unlock_sound_checkbox_el = this.view.querySelector('#extension-photo-frame-unlock-sound-checkbox');
+				if(unlock_sound_checkbox_el){
+					unlock_sound_checkbox_el.checked = body['unlock_sound'];
+				}
+			}
 			if(typeof body['password_length'] == 'number'){
 				this.password_length = body['password_length'];
 				const password_input_el = this.view.querySelector('#extension-photo-frame-privacy-mode-password');
@@ -2130,6 +2176,7 @@
 			}
 			if(typeof body['privacy_mode_end_time'] == 'number'){
 				this.privacy_mode_end_time = body['privacy_mode_end_time'];
+				localStorage.setItem('extension-photo-frame-privacy-mode-end-time', this.privacy_mode_end_time);
 				this.ensure_privacy_mode();
 			}
 			
@@ -2195,7 +2242,7 @@
 					const previous_length = this.filenames.length;
 					//console.log("--previous_length: ", previous_length);
 					
-                    this.filenames = body['data'];
+                    this.filenames = body['data'].slice().sort(); // same order as the thumbnails
 					this.ensure_privacy_mode();
 					//console.log("--this.filenames.length: ", this.filenames.length);
 					if(previous_length != this.filenames.length || this.show_list_called == false){
@@ -2299,6 +2346,10 @@
 		// Update the HTML of Voco timers
 		update_voco_actions(){
 			let voco_overlay_el = this.view.querySelector('#extension-photo-frame-voco-container');
+			if(voco_overlay_el == null){
+				return
+			}
+			const active_item_ids = [];
 			
 			const d = new Date();
 			let time = Math.floor(d.getTime() / 1000);
@@ -2312,6 +2363,7 @@
 						const delta = action.moment - time;
 						const item_id = "extension-photo-frame-voco-" + action.intent_message.sessionId;
 						
+						active_item_ids.push(item_id);
 						let action_el = document.getElementById(item_id);
 						
 						if(delta >= 0 && delta < 3600){
@@ -2372,6 +2424,13 @@
 				
 			}
 			
+			// Remove timers that no longer exist, e.g. because they were cancelled
+			for(const item_el of Array.from(voco_overlay_el.children)){
+				if(active_item_ids.indexOf(item_el.id) == -1){
+					item_el.remove();
+				}
+			}
+			
 		}
 
 
@@ -2400,7 +2459,7 @@
 			}
 			if(this.busy_selecting_safe_photos == true){
 				if(this.debug){
-					console.warn("aborting thumbnal redraw while busy_selecting_safe_photos is true");
+					console.warn("aborting thumbnail redraw while busy_selecting_safe_photos is true");
 				}
 				return
 			}
@@ -2425,14 +2484,14 @@
 
             photo_list.innerHTML = "";
 
-			this.show_list_called = true; // inital calling of show_list is delayed a bit to avoid network congestion from loading all pictures at once. But that call is ignored if the user has already chosen to open the photo overview.
+			this.shown_list_signature = this.get_list_signature();
+			this.show_list_called = true; // initial calling of show_list is delayed a bit to avoid network congestion from loading all pictures at once. But that call is ignored if the user has already chosen to open the photo overview.
 			
 
 			var photo_counter = 0;
             for (var key in file_list) {
 				
 				const photo_filename = file_list[key];
-				const photo_count = photo_counter;
                 let node = document.createElement("li"); // Create a <li> node
                 node.setAttribute("class", "extension-photo-frame-list-item");
                 node.setAttribute("data-filename", file_list[key]);
@@ -2450,7 +2509,7 @@
                 let imgnode = document.createElement("img"); // Create a text node
                 imgnode.setAttribute("class", "extension-photo-frame-list-thumbnail");
                 imgnode.setAttribute("data-filename", photo_filename);
-                imgnode.src = "/extensions/photo-frame/photos/" + photo_filename;
+                imgnode.src = this.get_photo_url(photo_filename);
                 imgnode.addEventListener('click', () => {
 		            if(this.debug){
 						console.log("photo frame debug: clicked on a thumbnail.  photo_filename, this.busy_selecting_safe_photos: ", photo_filename, this.busy_selecting_safe_photos);
@@ -2481,12 +2540,12 @@
 						
 					}
 					else{
-						this.current_photo_number = photo_count;
+						this.current_photo_number = Math.max(0, this.filenames.indexOf(photo_filename));
+						this.interval_counter = 0; // show the selected photo for the full duration
 						//console.log("setting this.current_photo_number to: ", this.current_photo_number);
-	                    this.show_file(event.target.getAttribute("data-filename")); //file_list[key]
+	                    this.show_file(photo_filename, true); // true = instant change
 	                    this.addClass(overview, "extension-photo-frame-hidden");
 	                    this.removeClass(picture_holder, "extension-photo-frame-hidden");
-						//console.log("clicked on image #: ", photo_count);
 						this.get_list();
 					}
                 });
@@ -2514,8 +2573,7 @@
                     //this.delete_file( file_list[key] );
                     //console.log(this.getAttribute("data-filename"));
                     if (confirm("Are you sure?")) {
-                        this.delete_file(event.target.getAttribute("data-filename"));
-						event.target.parentElement.remove();
+                        this.delete_file(photo_filename, node);
                     }
 
                 });
@@ -2559,7 +2617,7 @@
 
 
 
-        delete_file(filename) {
+        delete_file(filename, thumbnail_el=null) {
             if(this.debug){
 				console.log("photo frame debug: deleting file: ", filename);
 			}
@@ -2573,11 +2631,22 @@
                 if(this.debug){
 					console.log("photo frame debug: delete file response: ", body);
 				}
-                //this.show_list(body['data']);
+				if(body.state != 'ok'){
+					throw new Error("the server could not delete the photo");
+				}
+				
+				this.filenames = this.filenames.filter((name) => name != filename);
+				if(this.current_photo_number >= this.filenames.length){
+					this.current_photo_number = 0;
+				}
+				if(thumbnail_el){
+					thumbnail_el.remove();
+				}
+				this.shown_list_signature = this.get_list_signature();
 
             }).catch((e) => {
                 console.error("Photo frame: caught error in delete response: ", e);
-                this.flash_message("Could not delete file - connection error?");
+                this.flash_message("Could not delete the photo");
             });
 
         }
@@ -2613,6 +2682,27 @@
 
 				let progress_indicator_elements = document.querySelectorAll('.extension-photo-frame-upload-indicator-item');
 
+				let finished_count = 0;
+				const upload_finished = (delay) => {
+					finished_count++;
+					if(finished_count >= files.length && upload_progress_overlay_el){
+						if(this.debug){
+							console.log("photo frame debug: ALL UPLOADS DONE");
+						}
+						setTimeout(() => {
+							upload_progress_overlay_el.classList.add('extension-photo-frame-hidden');
+						},delay);
+					}
+				}
+				
+				const upload_failed = (i, message) => {
+					if(progress_indicator_elements[i]){
+						progress_indicator_elements[i].style.background = 'red';
+					}
+					this.flash_message(message);
+					upload_finished(2000);
+				}
+
 				for (let i = 0; i < files.length; i++) {
 					
 									
@@ -2635,9 +2725,12 @@
 							//console.log("reader.result: ", reader.result);
 		                    image.src = reader.result;
 
-		                    var this2 = this;
+		                    image.onerror = () => {
+								console.error("photo frame: could not read this file as an image: ", filename);
+								upload_failed(i, "Error, this file could not be read as an image: " + filename);
+		                    };
 
-		                    image.onload = function() {
+		                    image.onload = () => {
 								if(this.debug){
 									console.log("photo frame debug: offscreen image loaded. filetype, filename: ", filetype, filename);
 									//console.log("photo-frame: offscreen image loaded. file_data: ", file_data);
@@ -2673,8 +2766,7 @@
 			                        canvas.height = imageHeight;
 
 			                        var ctx = canvas.getContext("2d");
-			                        //ctx.drawImage(this, 0, 0, imageWidth, imageHeight);
-									ctx.drawImage(this, 0, 0, imageWidth, imageHeight);
+									ctx.drawImage(image, 0, 0, imageWidth, imageHeight);
 									
 									
 									if(this.debug){
@@ -2706,43 +2798,33 @@
 		                            if(this.debug){
 										console.log("photo frame debug: saved photo. response body: ", body);
 									}
-									//if(i == files.length - 1){
-									
-									//}
-		                            this2.show_list(body['data']);
+									if(body.state != 'ok'){
+										throw new Error("the server could not save the photo");
+									}
+		                            this.show_list(body['data']);
 
 									if(progress_indicator_elements[i]){
 										//progress_indicator_elements[i].style.background = 'green';
-										progress_indicator_elements[i].style.background = 'green url(/extensions/photo-frame/photos/' + filename + ') cover';
+										progress_indicator_elements[i].style.background = 'green url("' + this.get_photo_url(filename) + '") center / cover';
 										
 									}
 									else{
 										console.error("photo frame: progress indicator did not exist: ", i, progress_indicator_elements);
 									}
 								
-									if(i == files.length  - 1){
-										if(this.debug){
-											console.log("photo frame debug: ALL UPLOADED");
-										}
-										setTimeout(() => {
-											upload_progress_overlay_el.classList.add('extension-photo-frame-hidden');
-										},1000);
-										
-									}
+									upload_finished(1000);
 
 		                        }).catch((err) => {
 		                            console.error("photo frame: error uploading image: ", err);
-									if(progress_indicator_elements[i]){
-										progress_indicator_elements[i].style.background = 'red';
-									}
-									setTimeout(() => {
-										upload_progress_overlay_el.classList.add('extension-photo-frame-hidden');
-									},2000);
-		                            this.flash_message("Error, could not upload the image. Perhaps it's too big.");     
+									upload_failed(i, "Error, could not upload the image. Perhaps it's too big.");
 		                        });
 
 		                    };
 
+		                });
+
+		                reader.addEventListener("error", () => {
+							upload_failed(i, "Error, could not read this file: " + filename);
 		                });
 
 	                	reader.readAsDataURL( files[i] );
@@ -2760,12 +2842,12 @@
 
     		//var this = this;
     	    dropzone.ondragover = () => {
-    	        dropzone.className = "extension-photo-frame-dragover";
+    	        dropzone.classList.add('extension-photo-frame-dragover');
     	        return false;
     	    }
 
     	    dropzone.ondragleave = () => {
-    	        dropzone.className = "";
+    	        dropzone.classList.remove('extension-photo-frame-dragover');
     	        return false;
     	    }
 
@@ -2773,7 +2855,7 @@
     	        // Stop browser from simply opening that was just dropped
     	        event.preventDefault();  
     	        // Restore original dropzone appearance
-    	        dropzone.className = "";
+    	        dropzone.classList.remove('extension-photo-frame-dragover');
     			var files = event.dataTransfer.files;
     			this.upload_files(files);
     	    }    
@@ -2788,6 +2870,7 @@
 			}
 			if (typeof this.subscribeToThingProperties == 'function' && this.subscribed_to_thing == false){
 				//console.warn("\n\n\nthis.subscribeToThingProperties is available");
+				this.subscribed_to_thing = true; // set immediately to avoid subscribing twice
 			
 				API.getThings().then((things) => {
 					//console.log('API: things: ', things);
@@ -2795,6 +2878,7 @@
 					for(const index in things){
 						//console.log("things[index]['href']: ", things[index]['href']);
 						if(things[index]['href'] == '/things/photo-frame'){
+							found_the_thing = true;
 
 							this.view.classList.add('extension-photo-frame-thing-available');
 							
@@ -2803,10 +2887,11 @@
 								if(this.debug){
 									console.log("photo frame debug: handling snoop message.  message: ", message);
 								}
-								if(typeof message['night_mode'] == 'boolean'){
-									this.night_mode = message['night_mode'];
+								// The thing is 'on' when night mode is off
+								if(typeof message['state'] == 'boolean'){
+									this.night_mode = !message['state'];
 									if(this.debug){
-										console.log("photo frame debug: snooped night_mode message. this.night_mode is now: ", this.night_mode);
+										console.log("photo frame debug: snooped state message. this.night_mode is now: ", this.night_mode);
 									}
 				                	if(this.night_mode){
 				                		document.body.classList.add('extension-photo-frame-night-mode');
@@ -2838,8 +2923,7 @@
 											console.log("photo frame debug: snoop message -> Start screensaver now");
 										}
 										if(window.location.pathname == '/extensions/photo-frame'){
-											window.last_activity_time = 0;
-											this.do_screensaver_interval();
+											this.start_screensaver();
 										}
 									}
 									else{
@@ -2851,6 +2935,14 @@
 							}
 							
 						}
+					}
+					if(found_the_thing == false){
+						this.subscribed_to_thing = false; // try again the next time the page is opened
+					}
+				}).catch((err) => {
+					this.subscribed_to_thing = false;
+					if(this.debug){
+						console.error("photo frame debug: caught error getting things: ", err);
 					}
 				});
 			}

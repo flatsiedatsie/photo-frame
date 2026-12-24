@@ -1,6 +1,6 @@
 try:
     from gateway_addon import Adapter, Device, Property, Action, Event
-    #print("succesfully loaded APIHandler and APIResponse from gateway_addon")
+    #print("successfully loaded APIHandler and APIResponse from gateway_addon")
 except:
     print("ERROR, could not load vital libraries to interact with the controller")
 
@@ -153,7 +153,7 @@ class PhotoFrameDevice(Device):
             
         except Exception as ex:
             if self.DEBUG:
-                print("caught error adding proto-frame properties: " + str(ex))
+                print("caught error adding photo-frame properties: " + str(ex))
 
         if self.DEBUG:
             print("debug: PhotoFrame thing has been created")
@@ -201,6 +201,7 @@ class PhotoFrameDevice(Device):
         if self.DEBUG:
             print("in perform_action")
             #print("perform_action: self.events: ", self.events)
+        action.start()
         action_to_perform = action.as_dict()
         if self.DEBUG:
             print("perform_action: action as dict: ", action_to_perform)
@@ -229,6 +230,8 @@ class PhotoFrameDevice(Device):
             else:
                 if self.DEBUG:
                     print("perform_action: fell through")
+        
+        action.finish()
         
         
 
@@ -272,7 +275,7 @@ class PhotoFrameProperty(Property):
                 self.device.adapter.api_handler.save_persistent_data()
                 
                 
-            elif self.id == 'localsend-cli':
+            elif self.id == 'localsend':
                 #self.device.adapter.api_handler.set_screensaver_state(bool(value))
                 #self.device.adapter.set_radio_state(True) # If the user changes the station, we also play it.
                 

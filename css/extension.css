@@ -150,10 +150,6 @@ body.screensaver #extension-photo-frame-picture-holder{
     background-position: 0;
 }
 
-#extension-photo-frame-icon:hover{
-	background-image: url('../images/menu-icon-open.svg');
-}
-
 
 #extension-photo-frame-view .extension-photo-frame-hidden{
 	display:none;
@@ -165,12 +161,6 @@ body.screensaver #extension-photo-frame-picture-holder{
 
 #extension-photo-frame-content-container h3{
 	margin-top:3rem;
-}
-
-.zoom {
-    cursor: move;
-    fill: none;
-    pointer-events: all;
 }
 
 .extension-photo-frame-hidden{
@@ -1223,7 +1213,7 @@ body.extension-photo-frame-privacy-mode #extension-photo-frame-overview.extensio
 	margin-right:1.2rem;
 }
 
-.extension-photo-frame-privacy-mode-explanation-container > *{
+#extension-photo-frame-privacy-mode-explanation-container > *{
 	width:45%;
 	min-width:200px;
 }
@@ -1327,7 +1317,7 @@ body#path-extensions-photo-frame.extension-photo-frame-locked #extension-photo-f
 
 
 /*  NIGHT MODE  */
-body#path-extensions-photo-frame.screensaver.extension-photo-frame-night-mode menu-button{
+body#path-extensions-photo-frame.screensaver.extension-photo-frame-night-mode #menu-button{
 	opacity:.1;
 }
 
@@ -1437,6 +1427,10 @@ body#path-extensions-photo-frame.extension-photo-frame-night-mode .extension-pho
 	
 	.extension-photo-frame-flex-wrap-when-narrow{
 		flex-wrap:wrap;
+	}
+	
+	#extension-photo-frame-privacy-mode-explanation-container > *{
+		width:100%;
 	}
 	
 	#extension-photo-frame-privacy-mode-start-buttons-container button{

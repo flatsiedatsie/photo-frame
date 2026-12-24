@@ -47,11 +47,11 @@
 		  "maximum": 60
         },
         "Fit to screen": {
-          "description": "Pictures might can contained within the screen edges, with black bars around them. Alternatively, pictures could cover the screen fully, but then parts may be cut off. It also possible to mix this randomly.",
+          "description": "Pictures can be contained within the screen edges, with black bars around them. Alternatively, pictures could cover the screen fully, but then parts may be cut off. It's also possible to mix this randomly.",
           "enum": [
-              "Contain",
-              "Cover",
-              "Mix"
+              "contain",
+              "cover",
+              "mix"
           ],
           "type": "string"
         },
@@ -95,7 +95,7 @@
     }
   },
   "short_name": "Photo",
-  "version": "2.2.9",
+  "version": "2.2.5",
   "web_accessible_resources": [
     "css/*.css",
     "images/*.svg",

@@ -12,6 +12,7 @@ sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'lib'))
 import time
 #from time import sleep, time
 import random
+import shlex
 import string
 #import datetime
 from datetime import datetime,timedelta
@@ -28,13 +29,12 @@ from datetime import datetime,timedelta
 
 import subprocess
 import threading
-import requests
 import base64
 #from pynput.keyboard import Key, Controller
 
 try:
     from gateway_addon import APIHandler, APIResponse
-    #print("succesfully loaded APIHandler and APIResponse from gateway_addon")
+    #print("successfully loaded APIHandler and APIResponse from gateway_addon")
 except:
     print("Import APIHandler and APIResponse from gateway_addon failed. Use at least WebThings Gateway version 0.10")
 
@@ -51,6 +51,8 @@ print = functools.partial(print, flush=True)
 
 _TIMEOUT = 3
 
+_PHOTO_EXTENSIONS = ('.jpg', '.jpeg', '.gif', '.png', '.webp')
+
 _CONFIG_PATHS = [
     os.path.join(os.path.expanduser('~'), '.webthings', 'config'),
 ]
@@ -62,7 +64,7 @@ if 'WEBTHINGS_HOME' in os.environ:
 
 
 class PhotoFrameAPIHandler(APIHandler):
-    """Power settings API handler."""
+    """Photo Frame API handler."""
 
     def __init__(self, verbose=False):
         """Initialize the object."""
@@ -198,9 +200,9 @@ class PhotoFrameAPIHandler(APIHandler):
             os.system('chmod +x ' + str(self.localsend_path))
         
         # weather
-        self.weather_addon_path =  os.path.join(self.user_profile['addonsDir'], 'weather-adapter')
-        if os.path.isdir(self.weather_addon_path):
-            self.weather_addon_exists = True
+        for weather_addon_id in ['candle-weather', 'weather-adapter']:
+            if os.path.isdir(os.path.join(self.user_profile['addonsDir'], weather_addon_id)):
+                self.weather_addon_exists = True
         
         # Voco
         self.voco_persistent_data = {}
@@ -247,6 +249,9 @@ class PhotoFrameAPIHandler(APIHandler):
             self.persistent_data['password_length'] = None
             if self.DEBUG:
                 print("setting initial password_length in persistent_data to None")
+
+        if not 'unlock_sound' in self.persistent_data.keys():
+            self.persistent_data['unlock_sound'] = False
 
         if not 'privacy_mode_end_time' in self.persistent_data.keys():
             self.persistent_data['privacy_mode_end_time'] = 0
@@ -373,17 +378,20 @@ class PhotoFrameAPIHandler(APIHandler):
                 print("-Screensaver delay preference was in config: " + str(self.screensaver_delay))
 
         if 'Fit to screen' in config:
-            self.fit_to_screen = str(config['Fit to screen']) # can be "cover", "contain" or "mix"
+            # Normalize to lowercase: the frontend compares against lowercase
+            # values ('contain'/'cover'), and older config values may have been
+            # stored with capitalized enum entries ("Contain", "Cover", "Mix").
+            self.fit_to_screen = str(config['Fit to screen']).lower() # can be "cover", "contain" or "mix"
             if self.DEBUG:
                 print("-Fit to screen preference was in config: " + str(self.fit_to_screen))
                 
         if "Animations and effects" in config:
-            self.animations = bool(config['Animations and effects']) # can be "cover", "contain" or "mix"
+            self.animations = bool(config['Animations and effects'])
             if self.DEBUG:
                 print("Animations preference was in config: " + str(self.animations))
                 
         if "Black and white" in config:
-            self.greyscale = bool(config["Black and white"]) # can be "cover", "contain" or "mix"
+            self.greyscale = bool(config["Black and white"])
             if self.DEBUG:
                 print("Black and white preference was in config: " + str(self.greyscale))
                 
@@ -469,6 +477,12 @@ class PhotoFrameAPIHandler(APIHandler):
                                     self.persistent_data['password_length'] = request.body['password_length']
                                 if 'enabled' in request.body and isinstance(request.body['enabled'],bool):
                                     self.persistent_data['password_enabled'] = request.body['enabled']
+                                    self.save_persistent_data()
+                                    state = True
+                            
+                            elif action == 'save_setting':
+                                if request.body.get('setting') == 'unlock_sound' and isinstance(request.body.get('value'),bool):
+                                    self.persistent_data['unlock_sound'] = request.body['value']
                                     self.save_persistent_data()
                                     state = True
                             
@@ -579,17 +593,15 @@ class PhotoFrameAPIHandler(APIHandler):
                                                   'show_date' : self.show_date,
                                                   'show_weather' : self.show_weather,
                                                   'show_voco_timers':self.show_voco_timers,
-                                                  'peripage_printer_available':self.peripage_printer_available, 
-                                                  'cups_printer_available':self.cups_printer_available, 
                                                   'weather_addon_exists':self.weather_addon_exists, 
                                                   'animations':self.animations,
                                                   'greyscale':self.greyscale,
                                                   'printing_allowed':self.printing_allowed,
                                                   'cups_printer_available':self.cups_printer_available,
                                                   'peripage_printer_available':self.peripage_printer_available,
-                                                  'password_hash':self.persistent_data['password_hash'],
                                                   'password_length':self.persistent_data['password_length'],
                                                   'password_enabled':self.persistent_data['password_enabled'],
+                                                  'unlock_sound':self.persistent_data['unlock_sound'],
                                                   'night_mode':self.persistent_data['night_mode'],
                                                   'is_64_bit':self.is_64_bit,
                                                   'localsend_messages':latest_localsend_messages,
@@ -622,7 +634,7 @@ class PhotoFrameAPIHandler(APIHandler):
                                         self.voco_persistent_data = json.load(f)
                                         #if self.DEBUG:
                                         #    print('self.voco_persistence_file_path loaded from file: ' + str(self.voco_persistent_data))
-                                        if 'action_times' in self.voco_persistent_data['action_times']:
+                                        if 'action_times' in self.voco_persistent_data:
                                             action_count = len( self.voco_persistent_data['action_times'] )
                                             state = True
                                             """
@@ -677,7 +689,7 @@ class PhotoFrameAPIHandler(APIHandler):
                               content_type='application/json',
                               content=json.dumps({'state' : state,
                                                   'show_voco_timers':self.show_voco_timers,
-                                                  'action_times':self.voco_persistent_data['action_times'],
+                                                  'action_times':self.voco_persistent_data.get('action_times', []),
                                                   'timezone':self.time_zone,
                                                   'seconds_offset_from_utc':self.seconds_offset_from_utc,
                                                   'printing_allowed':self.printing_allowed,
@@ -691,7 +703,7 @@ class PhotoFrameAPIHandler(APIHandler):
                             return APIResponse(
                               status=500,
                               content_type='application/json',
-                              content=json.dumps({"state":False,"message:":"caught error while getting thing data: " + str(ex)}),
+                              content=json.dumps({"state":False,"message":"caught error while getting thing data: " + str(ex)}),
                             )
                             
                             
@@ -725,11 +737,11 @@ class PhotoFrameAPIHandler(APIHandler):
                             )
                         except Exception as ex:
                             if self.DEBUG:
-                                print("caught error getting thing data: " + str(ex))
+                                print("caught error deleting photo: " + str(ex))
                             return APIResponse(
                               status=500,
                               content_type='application/json',
-                              content=json.dumps({"state":False,"message:":"caught error while changing point: " + str(ex)}),
+                              content=json.dumps({"state":False,"message":"caught error while deleting photo: " + str(ex)}),
                             )
                             
                             
@@ -757,7 +769,7 @@ class PhotoFrameAPIHandler(APIHandler):
                             return APIResponse(
                               status=500,
                               content_type='application/json',
-                              content=json.dumps({"state":False,"message:":"caught error while saving photo: " + str(ex)}),
+                              content=json.dumps({"state":False,"message":"caught error while saving photo: " + str(ex)}),
                             )
                         
                     
@@ -770,9 +782,8 @@ class PhotoFrameAPIHandler(APIHandler):
                         try:
                             display_width = 1920 #int(request.body['width'])
                             display_height = 1080 #int(request.body['height'])
-                            os.system('wget -P ' + str(self.photos_data_dir_path) + ' https://unsplash.it/' + str(display_width) + '/' + str(display_height) + ' -O ' + str(self.photos_data_dir_path) + '/zzz' + str(generate_random_string(12)) + '.jpg')
+                            state = self.download_random_photo(display_width, display_height)
                             dir_list = self.scan_photo_dir()
-                            state = True
                         except Exception as ex:
                             if self.DEBUG:
                                 print("caught error downloading random photo: " + str(ex))
@@ -804,11 +815,11 @@ class PhotoFrameAPIHandler(APIHandler):
                             )
                         except Exception as ex:
                             if self.DEBUG:
-                                print("caught error waking dispay: " + str(ex))
+                                print("caught error waking display: " + str(ex))
                             return APIResponse(
                               status=500,
                               content_type='application/json',
-                              content=json.dumps({"state":False,"message:":"caught error while waking up the display: " + str(ex)}),
+                              content=json.dumps({"state":False,"message":"caught error while waking up the display: " + str(ex)}),
                             )
 
                     
@@ -816,31 +827,19 @@ class PhotoFrameAPIHandler(APIHandler):
                         if self.DEBUG:
                             print("in /get_time")
                         try:
-                            # Fri 19 Aug 19:44:29 CEST 2022
-                            system_date = run_command('date')
-                            system_date = system_date.replace('  ', ' ')
-                            system_date = system_date.replace('  ', ' ')
-                            system_date = system_date.replace('  ', ' ')
-                            system_date = system_date.split(' ')
-                            
-                            #print("system_date: " + str(system_date))
-                            #print("len(system_date): " + str(len(system_date)))
-                            system_time = system_date[3]
-                            #print("system_time: " + str(system_time))
-                            #print("len(system_time): " + str(len(system_time)))
-                            #if self.DEBUG:
-                            #    print("system_time from system_date: " + str(system_time))
-                            time_parts = system_time.split(':')
+                            # Not based on the output of the 'date' command, as that depends on the system's locale
+                            time.tzset() # makes sure that changes to the system's timezone are picked up
+                            now = time.localtime()
                             
                             return APIResponse(
                               status=200,
                               content_type='application/json',
                               content=json.dumps({'state' : 'ok', 
-                                                  'day_name':system_date[0], 
-                                                  'date':system_date[1], 
-                                                  'month':system_date[2], 
-                                                  'hours':time_parts[0], 
-                                                  'minutes':time_parts[1],
+                                                  'day_name':time.strftime('%a', now), 
+                                                  'date':str(now.tm_mday), 
+                                                  'month':time.strftime('%b', now), 
+                                                  'hours':time.strftime('%H', now), 
+                                                  'minutes':time.strftime('%M', now),
                                                   'timezone':self.time_zone,
                                                   'seconds_offset_from_utc':-time.timezone
                                               }),
@@ -851,7 +850,7 @@ class PhotoFrameAPIHandler(APIHandler):
                             return APIResponse(
                               status=500,
                               content_type='application/json',
-                              content=json.dumps({"state":False,"message:":"caught error while returning system time: " + str(ex)}),
+                              content=json.dumps({"state":False,"message":"caught error while returning system time: " + str(ex)}),
                             )
                     
                     
@@ -862,12 +861,19 @@ class PhotoFrameAPIHandler(APIHandler):
                         state = 'sent to printer'
                         
                         try:
-                            from_filename = os.path.join(self.photos_data_dir_path, str(request.body['filename']))
+                            # Only allow printing files directly inside the photos
+                            # data directory; reject path components and absolute paths.
+                            filename = str(request.body['filename'])
+                            if os.path.isabs(filename) or os.path.basename(filename) != filename:
+                                raise Exception("Refusing to print a file outside of the photos directory: " + filename)
+                            from_filename = os.path.join(self.photos_data_dir_path, filename)
+                            if not os.path.realpath(from_filename).startswith(os.path.realpath(self.photos_data_dir_path) + os.sep):
+                                raise Exception("Refusing to print a file outside of the photos directory: " + filename)
                             if os.path.isfile(from_filename):
                                 if self.peripage_printer_available:
                                     if os.path.isdir(self.external_picture_drop_dir):
-                                        to_filename = os.path.join(self.external_picture_drop_dir, str(request.body['filename']))
-                                        copy_command = 'cp -n ' + str(from_filename) + ' ' + str(to_filename)
+                                        to_filename = os.path.join(self.external_picture_drop_dir, filename)
+                                        copy_command = 'cp -n ' + shlex.quote(str(from_filename)) + ' ' + shlex.quote(str(to_filename))
                                         if self.DEBUG:
                                             print("copy_command: " + str(copy_command))
                                         os.system(copy_command)
@@ -877,7 +883,7 @@ class PhotoFrameAPIHandler(APIHandler):
                                         state = 'drop off directory did not exist'
                                         
                                 elif self.cups_printer_available:
-                                    print_command = 'lp -o printer-error-policy=abort-job ' + str(from_filename)
+                                    print_command = 'lp -o printer-error-policy=abort-job ' + shlex.quote(str(from_filename))
                                     if self.DEBUG:
                                         print("printing using cups. Print command: \n" + str(print_command))
                                     os.system(print_command)
@@ -899,7 +905,7 @@ class PhotoFrameAPIHandler(APIHandler):
                             return APIResponse(
                               status=500,
                               content_type='application/json',
-                              content=json.dumps({"state":False,"message:":"caught error while sending file to printer drop-off directory: " + str(ex)}),
+                              content=json.dumps({"state":False,"message":"caught error while sending file to printer drop-off directory: " + str(ex)}),
                             )
 
                         
@@ -908,7 +914,7 @@ class PhotoFrameAPIHandler(APIHandler):
                         return APIResponse(
                           status=404,
                           content_type='application/json',
-                          content=json.dumps({"state":False,"message:":"API error"}),
+                          content=json.dumps({"state":False,"message":"API error"}),
                         )
                         
                         
@@ -918,7 +924,7 @@ class PhotoFrameAPIHandler(APIHandler):
                     return APIResponse(
                       status=500,
                       content_type='application/json',
-                      content=json.dumps({"state":False,"message:":"Error"}),
+                      content=json.dumps({"state":False,"message":"Error"}),
                     )
                     
             else:
@@ -933,7 +939,7 @@ class PhotoFrameAPIHandler(APIHandler):
         return APIResponse(
           status=500,
           content_type='application/json',
-          content=json.dumps({"state":False,"message:":"general API Error"}),
+          content=json.dumps({"state":False,"message":"general API Error"}),
         )
         
 
@@ -955,7 +961,14 @@ class PhotoFrameAPIHandler(APIHandler):
     def delete_file(self,filename):
         result = "error"
         try:
-            file_path = os.path.join(self.photos_dir_path, str(filename))
+            # Only allow deleting files directly inside the photos directory;
+            # reject path components and absolute paths.
+            filename = str(filename)
+            if os.path.isabs(filename) or os.path.basename(filename) != filename:
+                raise Exception("Refusing to delete a file outside of the photos directory: " + filename)
+            file_path = os.path.join(self.photos_dir_path, filename)
+            if not os.path.realpath(file_path).startswith(os.path.realpath(self.photos_dir_path) + os.sep):
+                raise Exception("Refusing to delete a file outside of the photos directory: " + filename)
             os.remove(file_path)
             result = self.scan_photo_dir()
         except Exception as ex:
@@ -963,6 +976,61 @@ class PhotoFrameAPIHandler(APIHandler):
                 print("caught error deleting photo: " + str(ex))
         
         return result
+
+
+
+    # The gateway can only serve photos whose name has no spaces or special characters, and whose extension is in lowercase.
+    # Uploaded photos already get such a name, but photos that arrive in another way (e.g. via Localsend) may have to be renamed.
+    # Returns the (new) filename, or None if the photo can't be used (yet).
+    def ensure_safe_photo_name(self, filename):
+        base, extension = os.path.splitext(filename)
+        safe_base = re.sub("[^a-zA-Z0-9._-]", "_", base)
+        extension = extension.lower()
+        if safe_base + extension == filename:
+            return filename
+        
+        try:
+            old_path = os.path.join(self.photos_dir_path, filename)
+            if time.time() - os.path.getmtime(old_path) < 5 and self.localsend_process != None:
+                return None # may still be being received. It will be picked up by a later scan.
+            
+            new_filename = safe_base + extension
+            counter = 1
+            while os.path.lexists(os.path.join(self.photos_dir_path, new_filename)):
+                counter += 1
+                new_filename = safe_base + '_' + str(counter) + extension
+            os.rename(old_path, os.path.join(self.photos_dir_path, new_filename))
+            if self.DEBUG:
+                print("renamed photo: ", filename, " -> ", new_filename)
+            
+            if filename in self.persistent_data['safe_photos']:
+                self.persistent_data['safe_photos'] = [new_filename if x == filename else x for x in self.persistent_data['safe_photos']]
+                self.save_persistent_data()
+            return new_filename
+        
+        except Exception as ex:
+            if self.DEBUG:
+                print("caught error renaming photo: ", ex)
+        return None
+
+
+
+    # Returns True if a photo was successfully downloaded
+    def download_random_photo(self, width, height):
+        file_path = os.path.join(self.photos_data_dir_path, 'zzz' + str(generate_random_string(12)) + '.jpg')
+        try:
+            url = 'https://unsplash.it/' + str(width) + '/' + str(height)
+            p = subprocess.run(['wget', '--timeout=15', '--tries=2', '-O', file_path, url], timeout=60, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if p.returncode == 0 and os.path.getsize(file_path) > 0:
+                return True
+        except Exception as ex:
+            if self.DEBUG:
+                print("caught error downloading random photo: " + str(ex))
+        
+        # wget leaves an empty file behind if the download fails
+        if os.path.isfile(file_path):
+            os.remove(file_path)
+        return False
 
 
 
@@ -974,8 +1042,10 @@ class PhotoFrameAPIHandler(APIHandler):
                 if self.DEBUG:
                     print("scan_photo_dir: had to create missing data photos directory: ", self.photos_data_dir_path)
             for fname in os.listdir(self.photos_dir_path):
-                if fname.endswith(".jpg") or fname.endswith(".jpeg") or fname.endswith(".gif")  or fname.endswith(".png")  or fname.endswith(".webp"):
-                    result.append(fname)
+                if fname.lower().endswith(_PHOTO_EXTENSIONS):
+                    fname = self.ensure_safe_photo_name(fname)
+                    if fname:
+                        result.append(fname)
             if len(result) > 4:
                 if self.persistent_data['added_a_photo'] == False:
                     self.persistent_data['added_a_photo'] = True
@@ -995,6 +1065,12 @@ class PhotoFrameAPIHandler(APIHandler):
         
         try:
             if os.path.isfile(self.localsend_path):
+            
+                # Forget about a process that has stopped by itself, so that it can be started again
+                if self.localsend_process != None and self.localsend_process.poll() != None:
+                    if self.DEBUG:
+                        print("set_localsend: localsend had already stopped. returncode: ", self.localsend_process.returncode)
+                    self.localsend_process = None
             
                 if bool(state) == True:
                     if self.localsend_process == None:
@@ -1047,17 +1123,9 @@ class PhotoFrameAPIHandler(APIHandler):
                         self.stdout_thread.start()
                         """
                         
-                    elif self.localsend_process.poll() == None:
-                        if self.DEBUG:
-                            print("set_localsend: was asked to start localsend, but it's already running?")
                     else:
                         if self.DEBUG:
-                            print("set_localsend: self.localsend_process was not null, but it's also not running?")
-                            try:
-                                print("self.localsend_process.returncode: ", self.localsend_process.returncode)
-                            except Exception as ex:
-                                print("caught error getting localsend .returncode: ", ex)
-                        self.localsend_proces = None
+                            print("set_localsend: was asked to start localsend, but it's already running?")
                         
                 else:
                     if self.localsend_process != None and self.localsend_process.poll() == None:
@@ -1109,9 +1177,10 @@ class PhotoFrameAPIHandler(APIHandler):
         try:
             
             lpstat_output = run_command("lpstat -v")
-            if 'No destinations added' in lpstat_output:
+            # run_command returns None or a string starting with "Error:" if lpstat is missing, fails, or has no printers to list
+            if not lpstat_output or lpstat_output.startswith('Error:') or 'No destinations added' in lpstat_output:
                 if self.DEBUG:
-                    print("No network printers connected")
+                    print("No network printers connected. lpstat output: ", lpstat_output)
                 
                 
                 # See if there is a Peripage photo printer connected
@@ -1121,7 +1190,7 @@ class PhotoFrameAPIHandler(APIHandler):
                     bluetooth_printer_check = run_command('sudo bluetoothctl paired-devices')
                     if self.DEBUG:
                         print("bluetooth_printer_check: " + str(bluetooth_printer_check))
-                    if 'peripage' in bluetooth_printer_check.lower():
+                    if bluetooth_printer_check and 'peripage' in bluetooth_printer_check.lower():
                         self.peripage_printer_available = True
                         if self.DEBUG:
                             print("paired bluetooth printer was detected")
@@ -1157,7 +1226,7 @@ class PhotoFrameAPIHandler(APIHandler):
         if self.DEBUG:
             print("in file save method. Filename: " + str(filename))
 
-        result = []
+        result = "error" # a string indicates to the caller that saving the photo failed
         
         filename = re.sub("[^a-zA-Z0-9.]","_",filename)
         
@@ -1186,7 +1255,7 @@ class PhotoFrameAPIHandler(APIHandler):
 
         # delete existing file first, if it exists:
         try:
-            if os.path.isfile(save_path) and parts_current == 1:
+            if os.path.isfile(save_path) and str(parts_current) == '1':
                 if self.DEBUG:
                     print("file already existed, deleting it first")
                 os.remove(save_path)
@@ -1195,7 +1264,7 @@ class PhotoFrameAPIHandler(APIHandler):
 
         # Save file
         try:
-            if filename.endswith('.jpg') or filename.endswith('.jpeg') or filename.endswith('.gif') or filename.endswith('.png') or filename.endswith('.webp'):
+            if filename.lower().endswith(_PHOTO_EXTENSIONS):
                 if self.DEBUG:
                     print("saving to file: " + str(save_path))
                 with open(save_path, "wb") as fh:
@@ -1204,12 +1273,13 @@ class PhotoFrameAPIHandler(APIHandler):
                 if self.persistent_data['added_a_photo'] == False:
                     self.persistent_data['added_a_photo'] = True
                     self.save_persistent_data()
+                if self.DEBUG:
+                    print("photo saved")
+            elif self.DEBUG:
+                print("not saving file, as it has an unsupported file extension: " + str(filename))
         except Exception as ex:
             if self.DEBUG:
                 print("caught error saving photo to file: " + str(ex))
-
-        if self.DEBUG:
-            print("photo saved")
         
         return result
 
